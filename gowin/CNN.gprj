@@ -1,0 +1,27 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW2AR-18C" pn="GW2AR-LV18QN88C8/I7">gw2ar18c-000</Device>
+    <FileList>
+        <File path="src/CNN.sv" type="file.verilog" enable="1"/>
+        <File path="src/backend.sv" type="file.verilog" enable="1"/>
+        <File path="src/classify.sv" type="file.verilog" enable="1"/>
+        <File path="src/collect_flat.sv" type="file.verilog" enable="1"/>
+        <File path="src/conv1.sv" type="file.verilog" enable="1"/>
+        <File path="src/conv2.sv" type="file.verilog" enable="1"/>
+        <File path="src/fc1.sv" type="file.verilog" enable="1"/>
+        <File path="src/fc2.sv" type="file.verilog" enable="1"/>
+        <File path="src/fc3.sv" type="file.verilog" enable="1"/>
+        <File path="src/fc4.sv" type="file.verilog" enable="1"/>
+        <File path="src/frontend.sv" type="file.verilog" enable="1"/>
+        <File path="src/pool2x2.sv" type="file.verilog" enable="1"/>
+        <File path="src/therm.sv" type="file.verilog" enable="1"/>
+        <File path="src/uart.sv" type="file.verilog" enable="1"/>
+        <File path="src/uart_echo_top.sv" type="file.verilog" enable="1"/>
+        <File path="src/window3x3.sv" type="file.verilog" enable="1"/>
+        <File path="src/uart_echo.cst" type="file.cst" enable="1"/>
+        <File path="src/uart_echo.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+</Project>

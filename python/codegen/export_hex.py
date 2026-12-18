@@ -56,7 +56,7 @@ for key in ["therm", "conv1", "pool1", "conv2", "pool2"]:
     write(f"{key}.hex", lines)
 
 # ---------- wide vectors: one line per vector ----------
-for key in ["flat", "fc1", "fc2", "fc3"]:
+for key in ["flat", "fc1", "fc2", "fc3", "fc4"]:
     a = d[key]
     nd = digits(a.shape[1])
     write(f"{key}.hex", [f"{pack(a[n]):0{nd}x}" for n in range(N)])

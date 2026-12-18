@@ -89,42 +89,53 @@ class MuxConv(torch.nn.Module):
         total_candidates = in_channels * kernel_size * kernel_size  
         g = torch.Generator().manual_seed(seed)
 
-        indices = torch.stack([
-            torch.randperm(total_candidates, generator=g)[:8]
-            for _ in range(out_channels)
-        ])
+        rows = []
+        for _ in range(out_channels):
+            chans = torch.randperm(in_channels, generator=g)[:2]
+            candidates = torch.cat([
+                c * kernel_size * kernel_size + torch.arange(kernel_size * kernel_size)
+                for c in chans
+            ])
+            rows.append(candidates[torch.randperm(len(candidates), generator=g)[:16]])
+        indices = torch.stack(rows)
 
         self.register_buffer("indices", indices)
-        init = torch.tensor([-2.0, -2.0, 2.0, 2.0]).expand(out_channels, 7, 4)
-        self.theta = torch.nn.Parameter(init + 0.5 * torch.randn(out_channels, 7, 4, generator=g))
+        init = torch.tensor([-2.0, -2.0, 2.0, 2.0]).expand(out_channels, 15, 4)
+        self.theta = torch.nn.Parameter(init + 0.5 * torch.randn(out_channels, 15, 4, generator=g))
 
     def forward(self, x):
         B, _, H, W = x.shape
         patches = F.unfold(x, kernel_size=self.kernel_size, padding=self.padding)
-        bits = patches[:, self.indices, :].view(B, self.theta.size(0), 8, H, W)
+        bits = patches[:, self.indices, :].view(B, self.theta.size(0), 16, H, W)
 
         d = torch.sigmoid(self.theta) if self.training else (self.theta > 0).float()
-        d = d.view(1, -1, 7, 1, 1, 4)
+        d = d.view(1, -1, 15, 1, 1, 4)
 
-        d1 = d[:, :, 0:4]
+        d1 = d[:, :, 0:8]
         s1 = softMux(
             bits[:, :, 0::2], bits[:, :, 1::2],
             d1[..., 0], d1[..., 1], d1[..., 2], d1[..., 3],
         )
 
-        d2 = d[:, :, 4:6]
+        d2 = d[:, :, 8:12]
         s2 = softMux(
             s1[:, :, 0::2], s1[:, :, 1::2],
             d2[..., 0], d2[..., 1], d2[..., 2], d2[..., 3],
         )
 
-        d3 = d[:, :, 6:7]
-        out = softMux(
-            s2[:, :, 0:1], s2[:, :, 1:2],
+        d3 = d[:, :, 12:14]
+        s3 = softMux(
+            s2[:, :, 0::2], s2[:, :, 1::2],
             d3[..., 0], d3[..., 1], d3[..., 2], d3[..., 3],
         )
 
-        return out.squeeze(2)  
+        d4 = d[:, :, 14:15]
+        out = softMux(
+            s3[:, :, 0:1], s3[:, :, 1:2],
+            d4[..., 0], d4[..., 1], d4[..., 2], d4[..., 3],
+        )
+
+        return out.squeeze(2)
 
 class MuxDense(torch.nn.Module):
     def __init__(self, in_features, out_features, seed=42):
@@ -177,7 +188,8 @@ class MuxNet(torch.nn.Module):
             torch.nn.Flatten(),
             MuxDense(768, 3000, 1),
             MuxDense(3000, 3000, 2),
-            MuxDense(3000, 1800, 3),
+            MuxDense(3000, 3000, 3),
+            MuxDense(3000, 1800, 4),
             GroupSum(36, 50, 4)
         )
     
@@ -445,21 +457,22 @@ def analyze_mux_layers(model):
         f"{g_wires:>8.1%} {'-':>9}"
     )
 
-    # 2. MuxConv Tree-Stage Breakdown (Stage 1: 4 mux -> Stage 2: 2 mux -> Stage 3: 1 mux)
+    # 2. MuxConv Tree-Stage Breakdown (Stage 1: 8 mux -> Stage 2: 4 mux -> Stage 3: 2 mux -> Stage 4: 1 mux)
     print("\n" + "=" * 84)
-    print("2. MUXCONV TREE-STAGE BREAKDOWN (4 -> 2 -> 1)")
+    print("2. MUXCONV TREE-STAGE BREAKDOWN (8 -> 4 -> 2 -> 1)")
     print("=" * 84)
     for name, mod, theta, _ in layer_stats:
         if theta.ndim != 3:  # Skip MuxDense (2D theta)
             continue
-        print(f"\nLayer: {name} (Kernels: {theta.size(0)}, MUXes/kernel: 7)")
+        print(f"\nLayer: {name} (Kernels: {theta.size(0)}, MUXes/kernel: 15)")
         print(f"{'Stage':<22} {'MUXes':>6} {'Conn %':>8} {'Gate %':>8} {'Const %':>8} {'Top Function':>14}")
         print("-" * 72)
 
         stages = [
-            ("Stage 1 (rows 0..3)", theta[:, 0:4, :]),
-            ("Stage 2 (rows 4..5)", theta[:, 4:6, :]),
-            ("Stage 3 (row 6)",     theta[:, 6:7, :]),
+            ("Stage 1 (rows 0..7)",   theta[:, 0:8, :]),
+            ("Stage 2 (rows 8..11)",  theta[:, 8:12, :]),
+            ("Stage 3 (rows 12..13)", theta[:, 12:14, :]),
+            ("Stage 4 (row 14)",      theta[:, 14:15, :]),
         ]
         for stage_label, s_theta in stages:
             s_counts = _count_gates(s_theta)
@@ -487,8 +500,12 @@ def analyze_mux_layers(model):
 # --- Keep all imports, CLASSES, class definitions, and def functions above this line ---
 
 if __name__ == "__main__":
-    train_dataset = CharDataset("Tiles", split="train", augment=True)
-    val_dataset   = CharDataset("Tiles", split="val")
+    ROOT = Path(__file__).resolve().parents[2]
+    TILES_DIR = ROOT / "data" / "tiles"
+
+    train_dataset = CharDataset(TILES_DIR, split="train", augment=False)
+    train_eval_dataset = CharDataset(TILES_DIR, split="train")
+    val_dataset   = CharDataset(TILES_DIR, split="val")
 
     train_loader = DataLoader(
         train_dataset,
@@ -506,13 +523,21 @@ if __name__ == "__main__":
         pin_memory=True,
     )
 
+    train_eval_loader = DataLoader(
+        train_eval_dataset,
+        batch_size=256,
+        shuffle=False,
+        num_workers=4,
+        pin_memory=True,
+    )
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = MuxNet()
     model.to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=2e-2)
     criterion = torch.nn.CrossEntropyLoss()
 
-    epochs = 500
+    epochs = 200
     best_val_acc = 0.0
     CLAMP = False
     CLAMP_VAL = 6.0
@@ -589,6 +614,9 @@ if __name__ == "__main__":
     evaluate_per_class(model, val_loader, device)
     print_top_confusions(model, val_loader, device, top_k=15)
     evaluate_format_constrained_per_source(model, val_loader, device)
+    print("\n===== TRAIN SPLIT =====")
+    evaluate_per_source(model, train_eval_loader, device)
+    evaluate_format_constrained_per_source(model, train_eval_loader, device)
 
     # Run analysis
     analyze_mux_layers(model)

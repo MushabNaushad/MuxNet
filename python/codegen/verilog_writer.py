@@ -16,21 +16,21 @@ def write_dense(hw, layer_name, n_in, n_out):
 
     with open(f"rtl/{layer_name}.sv", "w", encoding="utf-8") as f:
             f.write(f"module {layer_name} (\n")
-            f.write(f"    input  logic [{n_in - 1}:0] x,\n")     
+            f.write(f"    input  logic [{n_in - 1}:0] x,\n")
             f.write(f"    output logic [{n_out - 1}:0] y\n")
             f.write(");\n")
             f.write(LUT2_FUNC)
 
             for n, ((i0, i1), t) in enumerate(zip(indices, luts)):
                 f.write(f"   assign y[{n}] = lut2( 4'b{lut_strings[n]}, x[{i0}], x[{i1}]);\n")
-            
+
             f.write("endmodule\n")
 
 def write_conv(hw, layer_name, width, wires):
     indices = hw[f"{layer_name}_indices"]
     luts = hw[f"{layer_name}_luts"]
     os.makedirs("rtl", exist_ok=True)
-    
+
     with open(f"rtl/{layer_name}.sv", "w", encoding="utf-8") as f:
             f.write(f"module {layer_name}_top (\n")
             f.write(f"    input logic [{width - 1}:0] x,\n")
@@ -40,20 +40,23 @@ def write_conv(hw, layer_name, width, wires):
             f.write(f"   logic [{wires - 1}:0] connect;\n")            # FIX: wires - 1, and \n
 
             for n, (i, t) in enumerate(zip(indices, luts)):
+                for j in range(8):
+                    f.write(f"   assign connect[{14*n + j}] = lut2(4'b{t[j][3]}{t[j][2]}{t[j][1]}{t[j][0]}, x[{i[2*j]}], x[{i[2*j + 1]}]);\n")
+
                 for j in range(4):
-                    f.write(f"   assign connect[{6*n + j}] = lut2(4'b{t[j][3]}{t[j][2]}{t[j][1]}{t[j][0]}, x[{i[2*j]}], x[{i[2*j + 1]}]);\n")
+                    f.write(f"   assign connect[{14*n + 8 + j}] = lut2(4'b{t[8 + j][3]}{t[8 + j][2]}{t[8 + j][1]}{t[8 + j][0]}, connect[{14*n + 2*j}], connect[{14*n + 2*j + 1}]);\n")
 
-                f.write(f"   assign connect[{6*n + 4}] = lut2(4'b{t[4][3]}{t[4][2]}{t[4][1]}{t[4][0]}, connect[{6*n}], connect[{6*n + 1}]);\n")
-                f.write(f"   assign connect[{6*n + 5}] = lut2(4'b{t[5][3]}{t[5][2]}{t[5][1]}{t[5][0]}, connect[{6*n + 2}], connect[{6*n + 3}]);\n")
+                for j in range(2):
+                    f.write(f"   assign connect[{14*n + 12 + j}] = lut2(4'b{t[12 + j][3]}{t[12 + j][2]}{t[12 + j][1]}{t[12 + j][0]}, connect[{14*n + 8 + 2*j}], connect[{14*n + 8 + 2*j + 1}]);\n")
 
-                f.write(f"   assign y[{n}] = lut2(4'b{t[6][3]}{t[6][2]}{t[6][1]}{t[6][0]}, connect[{6*n + 4}], connect[{6*n + 5}]);\n")
+                f.write(f"   assign y[{n}] = lut2(4'b{t[14][3]}{t[14][2]}{t[14][1]}{t[14][0]}, connect[{14*n + 12}], connect[{14*n + 13}]);\n")
             f.write("endmodule\n")
-    
+
 hw = np.load("muxnet_hw.npz")
 
 write_dense(hw, "fc1", 768, 3000)
 write_dense(hw, "fc2", 3000 ,3000)
-write_dense(hw, "fc3", 3000 ,1800)
-write_conv(hw, "conv1", 27, 96)
-write_conv(hw, "conv2", 144, 192)
-
+write_dense(hw, "fc3", 3000 ,3000)
+write_dense(hw, "fc4", 3000 ,1800)
+write_conv(hw, "conv1", 27, 224)
+write_conv(hw, "conv2", 144, 448)

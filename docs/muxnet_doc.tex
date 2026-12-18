@@ -1,0 +1,941 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=22mm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,multirow}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds,shapes.geometric}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{textcomp}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\setcounter{tocdepth}{1}
+
+\definecolor{ink}{HTML}{1D1D1F}
+\definecolor{accent}{HTML}{0B5CAD}
+\definecolor{accentlight}{HTML}{DCE8F5}
+\definecolor{quiet}{HTML}{6B7280}
+\definecolor{rule}{HTML}{C9D6E2}
+\definecolor{greyfill}{HTML}{F2F4F7}
+\definecolor{greybar}{HTML}{A7AEB8}
+\definecolor{good}{HTML}{2E7D4F}
+
+\hypersetup{colorlinks=true,linkcolor=accent,urlcolor=accent,citecolor=accent}
+\titleformat{\section}{\Large\bfseries\color{accent}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.7em}{}
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+\titlespacing*{\subsection}{0pt}{10pt}{4pt}
+\setlist{itemsep=2pt,topsep=4pt}
+\captionsetup{font=small,labelfont=bf}
+\sisetup{group-separator={,},group-minimum-digits=4}
+
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+        frame=single,rulecolor=\color{rule},backgroundcolor=\color{greyfill},
+        xleftmargin=4pt,xrightmargin=4pt,aboveskip=6pt,belowskip=6pt,upquote=true}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{quiet}Mux-Net Plate Reader on a Tang Nano 20K}
+\fancyhead[R]{\small\color{quiet}Technical documentation v1.0}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+% tikz styles
+\tikzset{
+  blk/.style={draw=ink!70,rounded corners=3pt,fill=white,align=center,font=\small,inner sep=5pt,minimum height=9mm},
+  acc/.style={blk,draw=accent,fill=accentlight,line width=0.9pt},
+  grp/.style={draw=rule,rounded corners=4pt,fill=greyfill,inner sep=6pt},
+  arr/.style={-{Stealth[length=2.2mm]},draw=ink!70,line width=0.6pt},
+  lbl/.style={font=\scriptsize\color{quiet}}
+}
+
+\begin{document}
+
+% ================================================================ title
+\begin{titlepage}
+\centering
+\vspace*{30mm}
+{\Huge\bfseries\color{accent} Mux-Net Plate Reader\par}
+\vspace{4mm}
+{\LARGE on a Tang Nano 20K FPGA\par}
+\vspace{8mm}
+{\large A multiplier-free logic-gate CNN for licence-plate characters,\\ from training to bit-exact hardware\par}
+\vspace{14mm}
+{\large Technical documentation, version 1.0\par}
+\vfill
+{\Large Mushab Naushad\par}
+\vspace{2mm}
+{\normalsize Undergraduate, Department of Electronic and Telecommunication Engineering\\ University of Moratuwa, Sri Lanka\par}
+\vspace{6mm}
+{\normalsize Independent personal project\par}
+\vspace{2mm}
+{\normalsize \url{https://github.com/MushabNaushad/MuxNet}\par}
+\vspace{10mm}
+{\normalsize December 2026\par}
+\vspace*{12mm}
+\end{titlepage}
+
+% ================================================================ summary
+\section*{Abstract}
+\addcontentsline{toc}{section}{Abstract}
+
+This project builds an alternative to a normal CNN running on the CPU of a Raspberry~Pi: a parallel, multiplier-less CNN that runs on a low-cost FPGA to increase the model's speed. By using a multiplexer-based CNN, the hardware resources are used efficiently, so a larger model fits on the device. The project gives a working model that is much faster, with a trade-off in accuracy: about 7.5 points below PaddleOCR (84.3\,\% against 91.8\,\%) and about 11 points below a normal float CNN trained on the same data (95.6\,\%).
+
+\textbf{Key results.}
+
+\begin{itemize}
+  \item \textbf{Bit-exact hardware.} On all 1,820 validation tiles the FPGA returns exactly the same 36 class scores as the software model: 84.29\,\% raw accuracy, 88.35\,\% with a digit/letter format constraint.
+  \item \textbf{Small and multiplier-free.} 30\,\% of the device's LUTs, 25\,\% of its flip-flops, no DSP blocks, no block RAM; timing closes at 32.0\,MHz against a 27\,MHz clock.
+  \item \textbf{Fast core, slow link.} A character is classified 69 clock cycles (2.56\,\textmu s) after its last pixel arrives. Transfer over a 1\,Mbaud UART takes 3.84\,ms per tile, or 0.96\,ms with 2-bit pixel packing; compute is under 0.3\,\% of the on-chip time.
+  \item \textbf{Against PaddleOCR.} On the same 1,820 validation tiles PaddleOCR is more accurate (91.8\,\% against 84.3\,\% raw and 88.4\,\% constrained), while the FPGA path is 9.6$\times$ faster end to end and 96$\times$ faster on-chip, and beats PaddleOCR on German plates (99.0\,\% against 93.4\,\%).
+\end{itemize}
+
+\tableofcontents
+\newpage
+
+% ================================================================ 1
+\section{Overview}
+
+\subsection{The system}
+This report documents a system that replaces a licence-plate character recognition model running on a CPU (PaddleOCR) with a multiplier-less CNN deployed on a low-cost FPGA. The CNN is replaced with a multiplexer-based CNN, which learns on greyscale, downsampled, cropped characters of licence plates using a soft multiplexer that allows gradient descent. After training, its parameters are rounded to logic values, the network is deployed to the FPGA, and the character images are sent to it over UART.
+
+The project primarily explores the speed of the character recognition stage, not the system as a whole, and the trade-offs of a multiplier-less design. The final hardware model, trained on 17,175 characters, is tested against PaddleOCR, a commonly available character recognition model, for time and accuracy trade-offs.
+
+\subsection{The problem}
+PaddleOCR, the character recogniser currently used, is a widely used open-source OCR toolkit~\ref{ref:paddle}, but it has a major latency issue: it was measured at around 93\,ms per character on a desktop CPU (Ryzen~7 5800X), and a Raspberry~Pi's CPU would be slower still. This is a major bottleneck in the plate detection system, since the model that finds the plate's bounding box (YOLO) is already complex and slow, and the latency in character recognition adds to it and reduces how quickly the gate can respond.
+
+\subsection{Contributions}
+This project replaces the character recognition model with a multiplier-less, trainable model based on differentiable logic gate networks~\ref{ref:difflogic}, in their convolutional form, which uses trees of logic gates as kernels, OR pooling and residual (pass-through) initialisation~\ref{ref:convdlgn}. Each neuron is a 4:1 multiplexer whose four data bits are learned, so it fits exactly into one FPGA look-up table and the network needs no multipliers and no weight memory. The same truth-table form of the neuron was also proposed in~\ref{ref:light}. On top of this, the project:
+\begin{itemize}
+  \item trains the network on 18,995 character tiles from three public datasets;
+  \item uses a thermometer input that needs only the top 2 bits of each pixel, so four pixels share one UART byte;
+  \item designs a streaming FPGA datapath, with layers generated automatically from the trained weights;
+  \item verifies the hardware layer by layer until it is bit-exact with the software model on all 1,820 validation tiles;
+  \item compares it with PaddleOCR on the same tiles for accuracy and latency.
+\end{itemize}
+
+\subsection{System overview}
+The main detection system is a plate detection system that takes the camera feed and passes it through a YOLO model to detect the plate's bounding box. The plate is then cropped and split into individual characters, which are sent to a character recognition model, and the result is compared against a whitelist to control the gate.
+
+This system replaces the character recognition part, previously done by PaddleOCR, with a custom-trained model loaded onto the FPGA. Plate detection and segmentation stay on the host (Figure~\ref{fig:system}).
+
+The current system sends the character images to the FPGA through UART and retrieves the results through UART, back on the host, where they are compared against the whitelist.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=5mm and 6mm]
+  \node[blk] (cam) {Camera};
+  \node[blk,right=of cam] (yolo) {YOLO\\{\scriptsize plate box}};
+  \node[blk,right=of yolo] (seg) {Segmentation\\{\scriptsize 6--7 characters}};
+  \node[blk,right=of seg] (tile) {Tile\\{\scriptsize 16$\times$24, 8-bit}};
+  \node[acc,below=11mm of tile] (fpga) {\textbf{Tang Nano 20K}\\{\scriptsize mux-net classifier}};
+  \node[blk,left=16mm of fpga] (fmt) {Format check\\{\scriptsize letters, then 4 digits}};
+  \node[blk,left=of fmt] (wl) {Whitelist\\{\scriptsize gate signal}};
+  \draw[arr] (cam)--(yolo); \draw[arr] (yolo)--(seg); \draw[arr] (seg)--(tile);
+  \draw[arr] (tile)--node[lbl,right]{UART, 1 Mbaud} (fpga);
+  \draw[arr] (fpga)--node[lbl,above]{36 scores} (fmt); \draw[arr] (fmt)--(wl);
+  \begin{scope}[on background layer]
+    \node[grp,fit=(cam)(yolo)(seg)(tile)(fmt)(wl),label={[lbl,anchor=south west]north west:Host (PC or Raspberry Pi)}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{End-to-end pipeline. Only character classification runs on the FPGA.}
+\label{fig:system}
+\end{figure}
+
+\subsection{Three paths compared}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+Path & Character recogniser & Runs on\\
+\midrule
+A & PaddleOCR (pretrained, general purpose) & Host CPU\\
+B & Mux-net, NumPy reference & Host CPU\\
+C & Mux-net, hardware & Tang Nano 20K (GW2AR-LV18QN88C8/I7)\\
+\bottomrule
+\end{tabular}
+\caption{Paths A, B and C. Path C is proven identical to Path B on every validation tile.}
+\end{table}
+
+\subsection{Repository layout}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Folder & Contents\\
+\midrule
+\code{data/tiles/} & 18,995 tiles in three sources, each with a \code{labels.csv} (file, label, source, split)\\
+\code{python/data\_prep/} & Cropping, polarity selection and tile preparation (\code{prep.py}), label clean-up\\
+\code{python/training/} & Data loader, mux layers, training and evaluation (\code{dataloader.py}); hard export and NumPy reference (\code{hardware\_step.py})\\
+\code{weights/}, \code{artifacts/} & \code{muxnet\_hw.npz}; golden vectors, checkpoints, misclassified and quarantined tiles\\
+\code{python/codegen/} & RTL generator (\code{verilog\_writer.py}), hex export, generated-file checker\\
+\code{rtl/}, \code{rtl/generated/} & Hand-written SystemVerilog; generated conv and dense banks\\
+\code{tb/}, \code{sim/hex/} & Verilator testbenches and the golden-vector hex files\\
+\code{python/fpga\_tests/} & Hardware tests and the PaddleOCR comparison\\
+\code{python/pipeline/} & YOLO and segmentation pipeline with FPGA client\\
+\code{results/benchmarks/} & Measured results (per-tile CSVs and reports)\\
+\bottomrule
+\end{tabularx}
+\caption{Repository layout.}
+\end{table}
+
+% ================================================================ 2
+\section{Background: multiplexer neural networks}
+
+\subsection{The neuron}
+The neuron used here takes 2 bits as selection inputs and selects one of 4 learned fixed values $d_0,\dots,d_3$:
+\[
+  y = d_{2a+b}.
+\]
+This 4:1 multiplexer is chosen because of the structure of the low-cost FPGA's LUTs: a LUT can hold any function of two inputs, so each neuron is exactly one LUT. This means no additional storage is needed for the weights, since each neuron is set as a gate made from a LUT.
+
+\subsection{Training with a soft multiplexer}
+Training uses a soft version of the multiplexer, where the data bits are taken as weights. The output is a weighted combination of the selection lines and the data bits, which gives a floating-point value and allows gradient descent:
+\[
+  y = (1-a)(1-b)\,d_0 + (1-a)\,b\,d_1 + a\,(1-b)\,d_2 + a\,b\,d_3 .
+\]
+Each data bit is kept as $d_i=\sigma(\theta_i)$, so it always stays between 0 and 1, and the inputs $a$ and $b$ are treated as the probabilities that each input bit is 1. The output is then the expected value of the hard multiplexer. After training, each of these values is rounded to a bit ($\theta_i>0 \Rightarrow d_i=1$) to be implemented on the FPGA.
+
+\subsection{Reading out a class: GroupSum}
+The last layer takes the 1,800 binary outputs of the previous layer, with 50 votes per class. The votes of each class are summed, and the class with the highest count is taken as the prediction.
+
+During training the outputs are still soft values between 0 and 1, so each class gets a soft vote count between 0 and 50. These 36 counts are divided by a temperature $\tau=4$ and passed through softmax to give class probabilities, and the loss is the cross-entropy against the true class. Gradient descent therefore pushes the votes of the correct class towards 1 and the votes of the other classes towards 0. By the end of training the soft outputs are already close to 0 or 1, so rounding them hardly changes which class has the most votes.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small]
+  % single mux
+  \node[draw=ink!70,trapezium,trapezium angle=70,shape border rotate=270,minimum width=16mm,minimum height=9mm,fill=white] (m) at (0,0) {};
+  \node at (m) {\scriptsize MUX};
+  \foreach \i/\y in {0/0.45,1/0.15,2/-0.15,3/-0.45} {\draw[arr] (-1.6,\y)--(-0.62,\y); \node[lbl,anchor=east] at (-1.6,\y) {$d_\i$};}
+  \draw[arr] (-0.15,-1.15) node[below,lbl]{$a$} -- (-0.15,-0.5);
+  \draw[arr] (0.15,-1.15) node[below,lbl]{$b$} -- (0.15,-0.45);
+  \draw[arr] (0.62,0)--(1.4,0) node[right]{$y=d_{2a+b}$};
+  \node[lbl,align=center] at (0,1.1) {one neuron = one LUT4};
+  % kernel tree
+  \begin{scope}[xshift=7.2cm]
+    \foreach \j in {0,...,3} {\node[blk,minimum height=6mm,inner sep=2pt] (l\j) at (0,1.2-\j*0.8) {\scriptsize mux};
+      \node[lbl,anchor=east] at (-0.75,1.2-\j*0.8) {window bits};}
+    \node[blk,minimum height=6mm,inner sep=2pt] (m0) at (1.7,0.8) {\scriptsize mux};
+    \node[blk,minimum height=6mm,inner sep=2pt] (m1) at (1.7,-0.8) {\scriptsize mux};
+    \node[acc,minimum height=6mm,inner sep=2pt] (t) at (3.4,0) {\scriptsize mux};
+    \draw[arr] (l0)--(m0); \draw[arr] (l1)--(m0); \draw[arr] (l2)--(m1); \draw[arr] (l3)--(m1);
+    \draw[arr] (m0)--(t); \draw[arr] (m1)--(t); \draw[arr] (t)--(4.4,0) node[right]{\scriptsize output channel};
+    \node[lbl,align=center] at (1.7,1.75) {conv kernel: 7 muxes, 8 of the $3{\times}3{\times}C$ bits};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: a mux neuron. Right: each convolution kernel is a three-level tree of seven neurons.}
+\label{fig:mux}
+\end{figure}
+
+\subsection{Why it suits an FPGA}
+In this system one neuron maps to a single LUT4, which is evaluated in a single logic level. All the weights are stored in the LUTs and routing, which removes any memory transfer from RAM to the logic and allows maximum speed. A whole dense layer can be evaluated in a single clock cycle with minimal hardware; the convolution layers reuse one set of kernels and process one window position per clock as the pixels arrive.
+
+The trade-off is that a mux network needs many more neurons than a conventional CNN for the same accuracy.
+
+% ================================================================ 3
+\section{Data and model}
+
+\subsection{Dataset}
+Three public licence-plate character datasets from Kaggle were used: German licence plate characters~\ref{ds:german}, Indonesian licence plates~\ref{ds:indo} and licence plate characters for detection and OCR (LP-chars)~\ref{ds:lpchars}. The 36 classes are \code{0}--\code{9} then \code{A}--\code{Z}.
+
+\textbf{Preprocessing.} All the licence plates are cropped into individual characters using the character bounding boxes. Each character is then converted to greyscale and downsampled to the 16$\times$24 tile format. It is then checked and corrected so that the character appears white on a black background. The pixel values are stored as 8-bit values (0--255). Finally, the tiles are split into about 90\,\% training and 10\,\% validation (17,175 and 1,820 tiles) and stored.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Source & Train & Validation & Total\\
+\midrule
+German plate characters & 2,705 & 304 & 3,009\\
+Indonesian plate characters & 12,635 & 1,332 & 13,967\\
+LP-chars (licence-plate character set) & 1,835 & 184 & 2,019\\
+\midrule
+\textbf{Total} & \textbf{17,175} & \textbf{1,820} & \textbf{18,995}\\
+\bottomrule
+\end{tabular}
+\caption{Tiles per source and split. Every accuracy figure in this document is on the 1,820 validation tiles.}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Aspect ratio kept.} The character is scaled to fit inside 16$\times$24 without stretching and is centred on a black tile, so thin characters such as \code{1} and \code{I} keep their shape.
+  \item \textbf{Polarity check.} Sources differ in whether text is darker or lighter than the plate. Each tile's polarity is decided by comparing the brightness around the strokes with the background, and the tile is inverted where needed.
+  \item \textbf{Split by plate.} The 90/10 split uses a CRC32 hash of the plate identifier, so characters from one plate never appear in both sets. Otherwise near-identical characters from the same plate would sit on both sides and inflate the validation accuracy. Per source the validation share is 10.1\,\% (German), 9.5\,\% (Indonesian) and 9.1\,\% (LP-chars).
+  \item \textbf{Class balance.} Indonesian tiles cover every class well (at least 88 per class in training). German and LP-chars are thin on some letters: Q has only 2 training tiles in each, and the LP-chars validation set has no tiles for 4 classes.
+\end{itemize}
+
+\subsection{Architecture}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+Stage & Operation & Output\\
+\midrule
+Thermometer & pixel $\ge$ 64, 128, 192 & $3\times24\times16$ bits\\
+Conv 1 & mux conv $3\to16$, $3\times3$, zero padding & $16\times24\times16$\\
+Pool 1 & $2\times2$ max pool (logical OR) & $16\times12\times8$\\
+Conv 2 & mux conv $16\to32$, $3\times3$, zero padding & $32\times12\times8$\\
+Pool 2 & $2\times2$ OR & $32\times6\times4$\\
+Flatten & bit $c\cdot24+y\cdot4+x$ & 768 bits\\
+Dense 1, 2, 3 & 3,000, 3,000, 1,800 mux neurons & 1,800 bits\\
+GroupSum & popcount of 50 votes per class & 36 scores (0--50)\\
+\bottomrule
+\end{tabular}
+\caption{Network architecture.}
+\label{tab:arch}
+\end{table}
+\textbf{Thermometer encoding.} The downsampled greyscale image is passed to a thresholding stage, which splits it into 3 binary layers using 3 different threshold values: pixel $\ge 64$, $\ge 128$ and $\ge 192$ (0.25, 0.5 and 0.75 of full scale). This is done through a simple comparison. Because these values are multiples of 64, only the top 2 bits of each pixel need to be compared, which reduces both the data that has to be sent and the comparisons required: the three layers are simply $p_7 \lor p_6$, $p_7$ and $p_7 \land p_6$. Section~\ref{sec:link} uses this to pack four pixels into one byte without changing any result.
+
+\subsection{Training}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{ll}
+\toprule
+Setting & Value\\
+\midrule
+Initialisation & $\theta\approx[-2,-2,2,2]+0.5\cdot$noise (each neuron starts as a pass-through of $a$)\\
+Optimiser & Adam, learning rate 0.02, cosine annealing to $10^{-4}$\\
+Epochs & 500\\
+GroupSum temperature & $\tau=4$\\
+Class balancing & sampler weights $1/\sqrt{\text{class count}}$\\
+Augmentation & off\\
+\bottomrule
+\end{tabular}
+\caption{Final training recipe.}
+\end{table}
+The pass-through initialisation lets signal reach the output from the first epoch. During training $|\theta|$ grows to 9--12, the sigmoids saturate, and the network settles into its hard form, so rounding after training changes little.
+
+\textbf{How the recipe was reached.} The final recipe came out of 11 training runs. Table~\ref{tab:history} lists the main changes made along the way and the reason for each.
+
+\begin{table}[tbp]
+\centering\small
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+Setting & Changed to & Why\\
+\midrule
+Initialisation & pass-through ($\theta\approx[-2,-2,2,2]$) & With random gates the input is scrambled after a few layers and the gradients reaching the early layers are tiny. Starting every neuron as a copy of $a$ lets the signal and the gradient pass through all layers from the first epoch.\\
+Learning rate & 0.02, cosine to $10^{-4}$ & A high rate learns quickly early on; the low rate at the end lets $\theta$ settle and saturate, so rounding to hard gates loses almost nothing.\\
+GroupSum & $\tau=4$ & Scores run from 0 to 50; without dividing, the softmax saturates and the gradient vanishes. $\tau$ sets how soft the class decision is during training.\\
+Class balancing & sampler weights $1/\sqrt{n}$ & Indonesian tiles dominate. Plain $1/n$ weights would repeat rare classes (Q has 2 tiles in two sources) so often that the model memorises them; the square root is a compromise.\\
+Polarity & every tile white on black & Mixed polarity makes the network learn two versions of every character with the same gates.\\
+Augmentation & off & The tiles are already centred and normalised, which is what the hardware sees.\\
+Epochs & 500 & Long enough for the cosine schedule to finish and the gates to saturate.\\
+\bottomrule
+\end{tabularx}
+\caption{Main changes across the training runs.}
+\label{tab:history}
+\end{table}
+
+\subsection{Software results}
+The deployed model reaches 84.29\,\% on the 1,820 validation tiles, and 88.35\,\% when the plate format tells it whether a position is a digit or a letter (Table~\ref{tab:swacc}). German is almost solved; the Indonesian and LP-chars sets hold nearly all the errors.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+Source & Raw & Constrained & Digits & Letters\\
+\midrule
+German & 99.01\,\% & 99.67\,\% & 100.0\,\% & 99.4\,\%\\
+Indonesian & 82.21\,\% & 87.01\,\% & 89.5\,\% & 84.1\,\%\\
+LP-chars & 75.00\,\% & 79.35\,\% & 81.5\,\% & 76.3\,\%\\
+\midrule
+\textbf{Overall} & \textbf{84.29\,\%} & \textbf{88.35\,\%} & 90.2\,\% & 86.3\,\%\\
+\bottomrule
+\end{tabular}
+\caption{Validation accuracy of the deployed model (hard gates). \emph{Constrained}: the arg-max is taken only over digits or only over letters, as the plate format dictates; \emph{Digits} and \emph{Letters} are constrained accuracy on each group.}
+\label{tab:swacc}
+\end{table}
+
+The weakest classes are Q (2 of 15 correct), U (59\,\%), O (65\,\%), D (69\,\%) and G (69\,\%). Most errors are look-alike glyphs: D$\to$0, 8$\to$B, B$\to$8, Q$\to$0 and 6$\to$G lead the confusion list (Section~\ref{sec:results}).
+
+\textbf{Under-fitting, not over-fitting.} A re-run with the same recipe (84.01\,\% validation) was also evaluated on its own training tiles, with hard gates, no sampler and no augmentation (Table~\ref{tab:fit}). Training accuracy is only 3.8 points above validation. The network cannot fit the data it was trained on, so the limit is capacity, not data. LP-chars shows it most clearly: 80\,\% on its own training tiles.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Source & Train & Validation & Gap\\
+\midrule
+German & 99.33\,\% & 98.68\,\% & 0.7\\
+Indonesian & 86.50\,\% & 81.46\,\% & 5.0\\
+LP-chars & 80.05\,\% & 78.26\,\% & 1.8\\
+\midrule
+\textbf{Overall} & \textbf{87.83\,\%} & \textbf{84.01\,\%} & \textbf{3.8}\\
+\bottomrule
+\end{tabular}
+\caption{Train vs validation accuracy for a re-run of the final recipe (raw, hard gates).}
+\label{tab:fit}
+\end{table}
+
+\textbf{Gate usage.} After rounding, 60.5\,\% of the 8,136 neurons are real two-input gates, 36.4\,\% are wires (pass or invert one input) and 3.0\,\% are constants. The convolution layers waste the most: 25\,\% of conv~1 and 29.5\,\% of conv~2 neurons are constants, because each kernel's 8 input bits are fixed at random and some of them are useless.
+
+
+% ================================================================ 4
+\section{Export and Path B}
+After training, the network is frozen into a file of plain bits that both the NumPy model (Path~B) and the RTL generator read. Path~B then checks that the file reproduces PyTorch exactly and produces the reference traces for every hardware test.
+
+\subsection{The npz format}
+\code{muxnet\_hw.npz} (100\,KB) holds only integers: the wiring of every neuron and its rounded truth table ($\theta>0\to1$).
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{llX}
+\toprule
+Key & Shape & Contents\\
+\midrule
+\code{thresholds} & 3 & 64, 128, 192 (uint8)\\
+\code{conv1\_indices}, \code{conv1\_luts} & $16\times8$, $16\times7\times4$ & window bits 0--26 used by each kernel; truth tables of its 7 muxes\\
+\code{conv2\_indices}, \code{conv2\_luts} & $32\times8$, $32\times7\times4$ & window bits 0--143; truth tables\\
+\code{fc1/fc2/fc3\_indices} & $N\times2$ & the two inputs $(a,b)$ of each dense neuron\\
+\code{fc1/fc2/fc3\_luts} & $N\times4$ & truth table $[d_0,d_1,d_2,d_3]$\\
+\code{group\_size}, \code{tau} & scalar & 50 votes per class, $\tau=4$\\
+\code{classes}, \code{conventions} & 36, text & class order and a written copy of Table~\ref{tab:conv}\\
+\bottomrule
+\end{tabularx}
+\caption{Contents of \code{muxnet\_hw.npz}. $N$ = 3,000, 3,000, 1,800.}
+\end{table}
+
+The indices are drawn once from a seeded random permutation when the model is built and are never trained; only the truth tables are learned.
+
+\subsection{Shared conventions}
+Python and RTL must agree on every ordering below. A text copy is stored in the npz file, and the hex exporter and the conv checker test the ones they depend on.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{lX}
+\toprule
+Item & Convention (shared by Python and RTL)\\
+\midrule
+Thresholds & uint8 $\ge$ 64, 128, 192; identical to the training rule $x/255 > 0.25, 0.5, 0.75$\\
+Truth table & index $2a+b$; \code{luts[k] = [d0,d1,d2,d3]}; in Verilog \code{lut2(4'b d3d2d1d0, a, b)}\\
+Conv window & bit $c\cdot9+k_y\cdot3+k_x$ of the $3\times3\times C$ window, zero outside the image\\
+Kernel tree & level 1 on input pairs $(2j,2j+1)$, level 2 on $(0,1)$ and $(2,3)$, level 3 on the two results\\
+Pooling & $2\times2$ bitwise OR\\
+Flatten & bit $c\cdot24+y\cdot4+x$\\
+Votes & class $k$ owns dense-3 outputs $50k$ to $50k+49$; score = popcount = PyTorch logit $\times\,\tau$\\
+Ties & lowest class index wins (same as NumPy \code{argmax})\\
+Pixel order & row by row, 24 rows of 16 pixels\\
+\bottomrule
+\end{tabularx}
+\caption{Conventions. Every bug found in verification broke one of these.}
+\label{tab:conv}
+\end{table}
+
+\subsection{NumPy parity}
+Path~B re-implements the hard network in NumPy using only the npz file: thresholds, mux trees by table look-up, OR pooling, dense layers and popcounts. It was run on all 1,820 validation tiles next to PyTorch in evaluation mode. All 36 scores matched exactly on every tile (popcount = logit $\times\,4$), every prediction matched, and Path~B's accuracy is the same 84.29\,\%. So the file holds the whole model, and any later mismatch must come from the hardware.
+
+\subsection{Golden vectors}
+Twenty validation tiles, evenly spaced through the set to cover many classes, were run through Path~B with every intermediate layer saved: thermometer, conv~1, pool~1, conv~2, pool~2, flatten, dense~1--3, popcounts and prediction (\code{golden\_vectors.npz}, 429\,KB). \code{export\_hex.py} turns them into hex files for the testbenches and first checks two conventions on the data itself: the thermometer rule and the flatten order. These traces are the reference for every simulation and hardware test (Section~\ref{sec:verif}).
+
+% ================================================================ 5
+\section{Hardware design}
+
+\subsection{Streaming and parallel parts}
+Since the data transfer is much slower than the logic, a sequential (streaming) approach is taken for the window, convolution, pooling and argmax, while the dense layers are done purely in parallel. The reasons:
+\begin{itemize}
+  \item \textbf{The link sets the pace.} A pixel arrives at most every 2.5\,\textmu s (packed) or 10\,\textmu s (raw), which is 67 to 270 clock cycles. One bank of kernels per conv layer can finish each window long before the next pixel, so it is reused at all 384 (conv~1) and 96 (conv~2) positions.
+  \item \textbf{Area.} A fully parallel network, with a copy of every kernel at every position, would need about 32k--40k LUTs: 1.6 to 1.9 times the device. Streamed, the whole design uses 30\,\% of it.
+  \item \textbf{Compute overlaps transfer.} Each conv layer works while the next pixels are still arriving. When the last pixel lands, almost everything is already done, and the result follows 69 cycles (2.6\,\textmu s) later.
+  \item \textbf{The dense layers need everything at once.} Each dense neuron reads two bits from anywhere in the previous layer, so there is nothing to stream. Built as plain logic, all 7,800 neurons settle in one clock, with no weight memory (0 BSRAM, 0 DSP) and no pipeline registers, since the flattened vector stays stable.
+  \item \textbf{The argmax is cheap to serialise.} Scanning the 36 classes with one 50-bit popcount takes 36 cycles (1.3\,\textmu s) and saves about 2,000 LUTs over 36 parallel popcounts and a comparator tree.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=3mm and 3.2mm, every node/.style={font=\scriptsize}]
+  \node[blk] (rx) {UART RX\\pin 70};
+  \node[blk,right=5mm of rx,text width=40mm] (fr) {RX framer\\0xAA raw / 0xAB packed\\100\,\textmu s timeout};
+  % frontend
+  \node[blk,below=10mm of rx,xshift=-2mm] (th) {Therm};
+  \node[blk,right=of th] (w1) {Window\\$3{\times}3$, C3};
+  \node[blk,right=of w1] (c1) {Conv 1\\16 ch};
+  \node[blk,right=of c1] (p1) {Pool 1};
+  \node[blk,right=of p1] (w2) {Window\\$3{\times}3$, C16};
+  \node[blk,right=of w2] (c2) {Conv 2\\32 ch};
+  \node[blk,right=of c2] (p2) {Pool 2};
+  \node[blk,right=of p2] (fl) {Flatten\\768 b};
+  % backend
+  \node[blk,below=12mm of w1,xshift=4mm] (d1) {Dense 1\\3,000};
+  \node[blk,right=5mm of d1] (d2) {Dense 2\\3,000};
+  \node[blk,right=5mm of d2] (d3) {Dense 3\\1,800};
+  \node[acc,right=5mm of d3] (cl) {Classify\\popcount + top-2\\36 cycles};
+  \node[blk,below=8mm of cl] (tx) {TX packer\\48-byte reply};
+  \node[blk,left=6mm of tx] (utx) {UART TX\\pin 69};
+  \draw[arr] (rx)--(fr);
+  \draw[arr] (fr.south)|-($(th.north)+(0,3mm)$)--(th.north);
+  \foreach \a/\b in {th/w1,w1/c1,c1/p1,p1/w2,w2/c2,c2/p2,p2/fl} \draw[arr] (\a)--(\b);
+  \draw[arr] (fl.south)--++(0,-4mm)-|(d1.north);
+  \foreach \a/\b in {d1/d2,d2/d3,d3/cl} \draw[arr] (\a)--(\b);
+  \draw[arr] (cl)--(tx); \draw[arr] (tx)--(utx);
+  \begin{scope}[on background layer]
+    \node[grp,fit=(th)(fl),label={[lbl,anchor=south east]north east:front end: streams one pixel per valid}] {};
+    \node[grp,fit=(d1)(cl),label={[lbl,anchor=north west]south west:back end: dense layers in one clock, then a 36-cycle scan}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{Hardware datapath. Every stage works as data arrives; the result is ready 69 cycles after the last pixel.}
+\label{fig:datapath}
+\end{figure}
+
+\subsection{Link: UART at 1\,Mbaud}
+For data transfer to the FPGA from the PC or the Raspberry Pi, a UART is used at 1\,Mbaud. Two types of streaming are used. Since the thermometer thresholds only need the top 2 bits of each pixel, four 2-bit pixels can be sent in one byte (packed mode) instead of one full pixel per byte (raw mode). Both give exactly the same thermometer bits, so the results are identical. The link remains the largest bottleneck in the system.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrr}
+\toprule
+ & Raw (\code{0xAA}) & Packed (\code{0xAB})\\
+\midrule
+Bytes per character & 1 + 384 & 1 + 96\\
+Bits per pixel sent & 8 & 2\\
+Frame time at 1\,Mbaud (10 bits per byte) & 3.85\,ms & 0.97\,ms\\
+Measured \code{t\_total} (header to result) & 103,736 cycles = 3.842\,ms & 25,988 cycles = 0.963\,ms\\
+Of which compute after the last pixel & 69 cycles = 2.6\,\textmu s & 69 cycles = 2.6\,\textmu s\\
+Golden vectors on hardware & 100/100 & 100/100\\
+\bottomrule
+\end{tabular}
+\caption{Raw and packed streaming. Packing makes the transfer 3.99 times faster at no cost in accuracy; in both modes more than 99.9\,\% of the on-chip time is spent receiving.}
+\label{tab:packed}
+\end{table}
+
+The UART module divides the 27\,MHz clock by \code{CLOCKS\_PER\_BIT}~=~27 to get exactly 1\,Mbaud. The RX line passes through a two-flip-flop synchroniser and is sampled in the middle of each bit; a received byte raises \code{rx\_valid} for one cycle.
+
+\subsection{RX framer}
+The RX stream is framed with \code{0xAA} for raw and \code{0xAB} for packed. The header byte tells the FPGA which mode follows, so more modes can be added later, if the architecture changes, without breaking the existing ones. After the header the framer counts pixels and gives the front end one \code{front\_valid} per pixel; in packed mode each byte becomes four pixels on four consecutive clock cycles, each restored as \code{\{p, 6'b0\}}. If no byte arrives for 2,700 cycles (100\,\textmu s) in the middle of a frame, the frame is dropped and the front end is reset, so a lost byte can never shift every later frame.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=6mm and 25mm, font=\small]
+  \node[blk] (idle) {IDLE};
+  \node[blk,right=of idle] (start) {START};
+  \node[blk,right=of start] (proc) {PROCESS};
+  \node[acc,right=of proc] (stop) {STOP};
+  \draw[arr] (idle)--node[lbl,above]{0xAA or 0xAB}(start);
+  \draw[arr] (start)--node[lbl,above]{clear counters}(proc);
+  \draw[arr] (proc)--node[lbl,above]{384th pixel}(stop);
+  \draw[arr] (stop.south)--++(0,-6mm)-|node[lbl,pos=0.25,below]{result ready: latch reply}(idle.south);
+  \draw[arr] (proc.north)--++(0,6mm)-|node[lbl,pos=0.25,above]{100\,\textmu s without a byte: reset front end}(idle.north);
+\end{tikzpicture}
+\caption{Receive framer. In packed mode each received byte yields four pixels on four consecutive clock cycles.}
+\label{fig:fsm}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small]
+  \foreach \k/\x/\hi/\lo in {p3/0.9/7/6,p2/2.7/5/4,p1/4.5/3/2,p0/6.3/1/0} {
+    \node[draw=ink!70,minimum width=18mm,minimum height=7mm,fill=white] at (\x,0) {\code{\k}};
+    \node[lbl] at (\x,0.6) {bits \hi:\lo};
+  }
+  \node[lbl,anchor=west,align=left] at (7.4,0) {$p_i$ = top two bits of pixel $i$\\pixel 0 is the first in raster order};
+\end{tikzpicture}
+\caption{Packed frame: one byte carries four consecutive pixels. The FPGA restores each as \code{\{p, 6'b0\}}, which gives exactly the same thermometer bits as the full pixel.}
+\label{fig:pack}
+\end{figure}
+
+\subsection{Thermometer (\code{therm})}
+The therm module thresholds each pixel to create the 3 channels. It compares the top 2 bits against the 3 thresholds, which needs only three gates: $p_7\lor p_6$, $p_7$ and $p_7\land p_6$. This is also done sequentially, one pixel per \code{front\_valid}, and synthesis merges it into the conv~1 logic.
+
+\subsection{$3\times3$ window (\code{window3x3})}
+The window module takes the sequentially arriving data, holds it in memory and selects the $3\times3$ window that is sent to the conv layer. The memory is one shift register of $2W+3$ entries ($W$ = image width), shifted once per valid pixel; the nine taps of the window are fixed positions in it (Figure~\ref{fig:window}). The module keeps the coordinates of the window centre and masks taps outside the image to zero, which gives the zero padding used in training. After the last pixel it pushes $W+1$ zero steps so the last row's windows also come out, then resets for the next frame. One instance serves each conv layer: 3 channels wide for conv~1 and 16 for conv~2.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  % shift register cells
+  \def\cw{0.56}
+  \foreach \i/\t in {0/0,1/1,2/2,3/{},4/{},5/W,6/{W+1},7/{W+2},8/{},9/{},10/2W,11/{2W+1},12/{2W+2}} {
+    \pgfmathsetmacro\xx{\i*\cw*2.1}
+    \ifnum\i=3 \node at (\xx,0) {$\cdots$}; \else\ifnum\i=4 \node at (\xx,0) {$\cdots$}; \else\ifnum\i=8 \node at (\xx,0) {$\cdots$}; \else\ifnum\i=9 \node at (\xx,0) {$\cdots$}; \else
+      \node[draw=ink!70,minimum width=11.5mm,minimum height=6mm,fill=white,inner sep=1pt] (c\i) at (\xx,0) {$\t$};
+    \fi\fi\fi\fi
+  }
+  \draw[arr] (-1.2,0) node[left]{new pixel} -- (c0.west);
+  \node[lbl,align=center] at (1.18,-0.75) {bottom row\\$w_{22},w_{21},w_{20}$};
+  \node[lbl,align=center] at (7.06,-0.75) {middle row\\$w_{12},w_{11},w_{10}$};
+  \node[lbl,align=center] at (12.94,-0.75) {top row\\$w_{02},w_{01},w_{00}$};
+  \node[lbl] at (7.06,0.65) {shift register of $2W+3$ entries; one shift per valid pixel};
+\end{tikzpicture}
+\caption{\code{window3x3}: the nine taps of a $3\times3$ window are fixed positions in one shift register. Taps outside the image are masked to zero using the window's registered coordinates.}
+\label{fig:window}
+\end{figure}
+
+\subsection{Pooling (\code{pool2x2})}
+The pool is a simple OR of 4 bits, which reduces the data by four when it moves to the next layer (24$\times$16 to 12$\times$8, then 12$\times$8 to 6$\times$4). It also works as a stream: it holds the left pixel of each pair and a row buffer of $W/2$ words, and outputs one result for every second pixel on every second row.
+
+\subsection{Flatten (\code{collect\_flat})}
+This module takes the grid out of the last convolution layer and makes it one-dimensional, in order to send it to the dense layers. It is one 24-bit shift register per channel (32 channels, 768 bits); the output is read straight from the registers in the order $c\cdot24+y\cdot4+x$, which matches the Python flatten. Once the frame ends, the vector stays stable for the dense layers.
+
+\subsection{Generated layers}
+The stored weights in \code{muxnet\_hw.npz} are turned into muxes, with their connections, automatically by a Python script (\code{verilog\_writer.py}) for both the convolution and the dense layers. Each neuron becomes one \code{lut2} call: conv~1 and conv~2 are banks of 16 and 32 kernel trees of seven muxes, and the dense layers are 3,000, 3,000 and 1,800 assignments. Writing them by hand is not an option, and regenerating after every training run keeps the RTL and the model in step.
+
+\textbf{Many trained neurons are trivial.} After training, a large share of neurons compute a plain wire, an inversion or a constant. Synthesis absorbs these, so the logic that remains is well below one LUT per neuron (Table~\ref{tab:gates}).
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Layer & Neurons & Non-trivial gates (upper bound) & Share\\
+\midrule
+Conv 1 (16 kernels $\times$ 7) & 112 & 40 & 36\,\%\\
+Conv 2 (32 kernels $\times$ 7) & 224 & 61 & 27\,\%\\
+Dense 1 & 3,000 & 1,645 & 55\,\%\\
+Dense 2 & 3,000 & 1,822 & 61\,\%\\
+Dense 3 & 1,800 & 1,358 & 75\,\%\\
+\midrule
+\textbf{Total} & \textbf{8,136} & \textbf{4,926} & \textbf{61\,\%}\\
+\bottomrule
+\end{tabular}
+\caption{Neurons whose truth table is not a wire or a constant. The conv banks are instantiated once and reused at every pixel position.}
+\label{tab:gates}
+\end{table}
+
+\subsection{Classify}
+Out of the last dense layer, the 1,800 outputs are grouped into 36 groups of 50, the votes in each group are counted, and the best is selected. The module copies the 1,800 votes into a register, then scans class 0 to 35, one per cycle: one 50-bit popcount, a strict-greater update of the best and second-best counts, and a store of each count. Strict-greater means ties go to the lowest class index, the same as NumPy. The gap between best and second (the margin) is sent with the result and is used as a confidence measure (Section~\ref{sec:results}).
+
+\subsection{TX packer}
+The TX packer takes the output, the 36 vote counts and the timing counters and sends them back to the PC. This is mainly for logs. The 48-byte reply takes 0.48\,ms: small next to a raw frame (3.85\,ms), but about half of a packed one (0.97\,ms). A deployed system that only needs the class and the margin could cut it to 4 bytes. The predicted class is also shown on the six LEDs.
+
+\subsection{UART protocol}
+\label{sec:protocol}
+Each UART byte is sent as 8N1: one start bit, 8 data bits and one stop bit, so 10 bits per byte and 100,000 bytes per second at 1\,Mbaud. A request is a header byte followed by the pixels; the reply always starts with \code{0x55}, so the host can check that it is reading from the start of a reply.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{llX}
+\toprule
+Direction & Bytes & Content\\
+\midrule
+Host $\to$ FPGA, raw & 1 + 384 & \code{0xAA}, then pixels row by row\\
+Host $\to$ FPGA, packed & 1 + 96 & \code{0xAB}, then \code{p0 | p1<<2 | p2<<4 | p3<<6} with \code{p = pixel >> 6}\\
+FPGA $\to$ host & 48 & \code{0x55}, class, best, second, 36 counts, \code{t\_compute} (u32 LE), \code{t\_total} (u32 LE)\\
+\bottomrule
+\end{tabularx}
+\caption{UART protocol, 1\,Mbaud, 8N1. Timers count 27\,MHz cycles: \code{t\_total} from the header to the result, \code{t\_compute} from the last pixel to the result.}
+\end{table}
+
+Pins on the Tang Nano 20K: clock 27\,MHz on pin~4, UART RX pin~70, TX pin~69 (through the on-board USB bridge), LEDs on pins~15--20 (active low).
+
+% ================================================================ 6
+\section{Verification}\label{sec:verif}
+The hardware is verified first, to understand and catch any mismatch in any module before it runs on the board. This is done in several stages, and every stage has to pass before the next one starts.
+
+\textbf{Golden vectors.} The golden vectors are each layer's results, kept by running 20 tiles through the entire network (Path~B, Section~4.4). They can be compared at every point in the hardware, so any signal mismatch can be isolated to a single layer for debugging. A Python script converts them into hex files so they can be loaded into the SystemVerilog testbenches.
+
+\begin{enumerate}
+  \item \textbf{Generated files.} First, the generated layer files are verified with a Python script that evaluates every \code{lut2} line on the golden-vector data, to check accurately whether each one is correct.
+  \item \textbf{Layer-by-layer simulation.} Then a Verilator testbench streams the input data and checks the golden vectors at each layer, to find gaps, latency problems and internal signal mismatches. The pixels are also sent with random gaps, to make sure the system does not need a continuous stream of data to work properly. All 11 checked signals matched in every case.
+  \item \textbf{Full chip.} The full chip is then verified by driving the UART pins with real serial data, in both raw and packed mode, and checking the reply. All 43 checks passed.
+  \item \textbf{On the FPGA.} After that passes, the design is loaded onto the FPGA and checked against the golden vectors, to make sure it was built and loaded correctly. All 100 frames matched in each mode; the results on the full validation set are in Section~\ref{sec:results}.
+\end{enumerate}
+
+\textbf{Bugs found.} These tests caught several bugs before the design reached the board, and each was traced to one module by the first layer that went wrong:
+\begin{itemize}
+  \item \code{window3x3}: the shift register was one entry too short, so one corner of every window read zero.
+  \item \code{window3x3}: the edge masking and the end-of-frame flush were one step off, so the last row was skipped.
+  \item \code{classify}: the last class (Z) was never scored, and the result came out one cycle late.
+  \item \code{uart}: the busy flag dropped too early, so every other byte was lost when bytes were sent back to back.
+\end{itemize}
+All were fixed, and the stages were re-run until everything passed.
+
+% ================================================================ 7
+\section{Results}\label{sec:results}
+
+\subsection{Implementation}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrr}
+\toprule
+Resource (GW2AR-18) & Used & Share\\
+\midrule
+Logic (LUT4 + ALU) & 6,140 / 20,736 & 30\,\%\\
+Registers & 3,832 / 15,552 & 25\,\%\\
+Logic slices (CLS) & 4,347 / 10,368 & 42\,\%\\
+Block RAM & 0 & 0\,\%\\
+DSP multipliers & 0 & 0\,\%\\
+\bottomrule
+\end{tabular}
+\caption{Gowin EDA V1.9.12.03 place and route, raw-mode build.}
+\end{table}
+Timing closes at an Fmax of 32.0\,MHz against the 27\,MHz constraint (setup slack +5.79\,ns, hold +0.42\,ns). The critical path runs through \code{classify}: class counter, 36:1 selector, 50-bit popcount, comparison. Gowin estimates 127\,mW total power, of which 4.5\,mW is dynamic.
+
+\subsection{Accuracy on hardware}
+All 1,820 validation tiles were sent to the board: the 36 scores were identical to Path~B on every tile, with no link errors.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=9pt, width=0.92\linewidth, height=55mm,
+  ymin=0, ylabel={Accuracy (\%)},
+  symbolic x coords={German,Indonesian,LP-chars,All},
+  xtick=data, enlarge x limits=0.15,
+  nodes near coords, nodes near coords style={font=\tiny,rotate=90,anchor=west,/pgf/number format/fixed,/pgf/number format/fixed zerofill,/pgf/number format/precision=1},
+  ymax=118, ytick={0,25,50,75,100},
+  legend image code/.code={\fill[#1] (0cm,-0.08cm) rectangle (0.3cm,0.12cm);},
+  legend style={at={(0.5,1.02)},anchor=south,legend columns=3,font=\small,draw=none,/tikz/every even column/.append style={column sep=4mm}},
+  axis line style={ink!60}, ymajorgrids, grid style={rule},
+  tick label style={font=\small}]
+\addplot[fill=greybar,draw=none] coordinates {(German,93.4) (Indonesian,90.8) (LP-chars,96.2) (All,91.8)};
+\addplot[fill=accent!55,draw=none] coordinates {(German,99.0) (Indonesian,82.2) (LP-chars,75.0) (All,84.3)};
+\addplot[fill=accent,draw=none] coordinates {(German,99.7) (Indonesian,87.0) (LP-chars,79.4) (All,88.4)};
+\legend{PaddleOCR (Path A),FPGA raw (Path C),FPGA format-constrained}
+\end{axis}
+\end{tikzpicture}
+\caption{Accuracy by source on all 1,820 validation tiles (304 German, 1,332 Indonesian, 184 LP-chars).}
+\label{fig:acc}
+\end{figure}
+
+The format constraint takes the best digit at digit positions and the best letter at letter positions. It helps because 153 of the 286 raw errors confuse a digit with a letter; the most common confusions are D$\to$0 (9), 8$\to$B (8), B$\to$8 (7), Q$\to$0 (6) and 6$\to$G (6).
+
+\textbf{Score margin.} The gap between the best and second-best score works as a simple confidence measure: on the validation tiles, characters with a margin of 11 or more are 99.7\,\% correct, and those with a margin of 0 only 33.8\,\%. The host uses it to flag low-confidence characters (margin below 6).
+
+\subsection{Latency and the link}
+\label{sec:link}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrr}
+\toprule
+Measurement (27\,MHz clock) & Raw frame (385 B) & Packed frame (97 B)\\
+\midrule
+\code{t\_compute}: last pixel $\to$ result & 69 cycles = 2.56\,\textmu s & 69 cycles = 2.56\,\textmu s\\
+\code{t\_total}: header $\to$ result & 103,736 cycles = 3.842\,ms & 25,988 cycles = 0.963\,ms\\
+Compute share of \code{t\_total} & 0.067\,\% & 0.27\,\%\\
+Host round trip (USB bridge + OS) & 10--16\,ms & 9--16\,ms\\
+\bottomrule
+\end{tabular}
+\caption{Latency per character, measured on the board. Packing cuts the on-chip time 3.99$\times$ with identical results.}
+\label{tab:lat}
+\end{table}
+
+The latency does not depend on the data: \code{t\_compute} was 69 cycles for every tile. Two things limit the system. On the FPGA, receiving the tile takes over 99.7\,\% of the time, so a faster core would change nothing. On the host, the USB bridge adds 6--12\,ms of buffering, more than the whole UART transfer, which is why packing did not shorten the host round trip.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar, xmode=log, log basis x=10, log origin=infty, bar shift=0pt, width=0.85\linewidth, height=52mm, bar width=8pt,
+  xmin=1e-3, xmax=1000, xlabel={Time per character (ms, log scale)},
+  symbolic y coords={cmp,pk,rw,rtt,pad},
+  ytick={cmp,pk,rw,rtt,pad}, yticklabels={FPGA compute,{FPGA on-chip, packed},{FPGA on-chip, raw},FPGA host round trip,{PaddleOCR, CPU}},
+  y tick label style={font=\small}, axis line style={ink!60}, xmajorgrids, grid style={rule},
+  nodes near coords, nodes near coords style={font=\tiny,anchor=west},
+  point meta=explicit symbolic]
+\addplot[fill=accent,draw=none] coordinates {
+  (0.00256,cmp) [2.56\,\textmu s]
+  (0.963,pk) [0.96\,ms]
+  (3.842,rw) [3.84\,ms]
+  (9.65,rtt) [9.7\,ms]};
+\addplot[fill=greybar,draw=none] coordinates {(92.90,pad) [93\,ms]};
+\end{axis}
+\end{tikzpicture}
+\caption{Where the time goes for one character: means over the 1,820 validation tiles (raw-frame on-chip time from the golden-vector runs). PaddleOCR on a Ryzen~7 5800X (CPU only).}
+\label{fig:lat}
+\end{figure}
+
+\subsection{Comparison with PaddleOCR}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{Accuracy (1,820 validation tiles)} & \multicolumn{2}{c}{Time per character}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Path & raw & constrained & mean & vs.\ PaddleOCR\\
+\midrule
+A: PaddleOCR (Ryzen 7 5800X, CPU) & 91.8\,\% & -- & 92.9\,ms & 1$\times$\\
+C: FPGA, host round trip & 84.3\,\% & 88.4\,\% & 9.65\,ms & 9.6$\times$\\
+C: FPGA, on-chip (packed) & & & 0.96\,ms & 96$\times$\\
+\bottomrule
+\end{tabular}
+\caption{Path A against Path C on the same 1,820 validation tiles. PaddleOCR (\code{TextRecognition}, PaddleOCR 3.x) receives each tile upscaled to 32\,px height with a 4\,px border.}
+\label{tab:pathA}
+\end{table}
+PaddleOCR, a large pretrained recogniser, is 7.5 points more accurate on raw predictions and much stronger on LP-chars (96.2\,\% against 75.0\,\%). The mux-net is better on German plates (99.0\,\% against 93.4\,\%). Of PaddleOCR's 150 errors, 40 are O or Q read as 0 or I and 1 swapped, and 32 are empty outputs. The FPGA path is 9.6$\times$ faster from the host and 96$\times$ faster on-chip, using 30\,\% of a small FPGA and no multipliers. PaddleOCR's time varies widely per character (median 74\,ms, 95th percentile 212\,ms); the FPGA's on-chip time does not vary.
+
+The two readers fail on different characters: of the 1,820 tiles, both are right on 1,463, only PaddleOCR on 207, only the FPGA on 71, and neither on 79.
+
+\textbf{Side note: a confidence-gated hybrid.} Because the two readers fail on different characters, they can be combined: the host keeps the FPGA's answer when its score margin is 6 or more (67\,\% of characters) and sends the rest to PaddleOCR. Measured offline on the same 1,820 tiles, this gives 93.4\,\%, above PaddleOCR alone (91.8\,\%), at a mean of 39\,ms per character, 2.4 times faster than PaddleOCR alone. It was not run live.
+
+\subsection{Robustness to unprocessed input}
+\label{sec:robust}
+Run on 16,100 raw cropped characters that skip the tile pipeline (only an automatic polarity flip and a resize), PaddleOCR keeps 96.0\,\% while the mux-net falls to 53.7\,\% raw (61.4\,\% constrained). The model was trained only on normalised tiles, so contrast and framing differences move it out of its training distribution. The result shows the tile preprocessing is part of the system, not an optional step.
+
+% ================================================================ 8
+\section{Host integration}
+The host pipeline reads the camera stream, detects the plate with YOLO, straightens it, binarises it at several thresholds and keeps the most plausible segmentation (6 or 7 characters). Each character becomes a 16$\times$24 tile and is sent to the FPGA. The Sri Lankan format (2 or 3 letters, then 4 digits) is applied to the 36 scores, and characters below a margin of 6 are flagged as low confidence.
+
+% ================================================================ 9
+\section{Build and run guide}
+\begin{lstlisting}
+# 1. Train, evaluate, export (python/training/)
+python python/training/dataloader.py       # train + evaluate -> checkpoint
+python python/training/hardware_step.py    # -> weights/muxnet_hw.npz,
+                                           #    artifacts/golden_vectors.npz
+
+# 2. Generate RTL and hex files (python/codegen/)
+python python/codegen/verilog_writer.py    # -> rtl/generated/conv*.sv, fc*.sv
+python python/codegen/export_hex.py artifacts/golden_vectors.npz sim/hex/
+python python/codegen/check_conv_sv.py conv1 rtl/generated/conv1.sv \
+       artifacts/golden_vectors.npz        # also conv2, fc1..fc3
+
+# 3. Simulate (Verilator 5.046)
+make sim DESIGN=cnn                        # stage-by-stage model check
+make sim DESIGN=CNN                        # full chip over UART
+
+# 4. Synthesise in Gowin EDA (top = CNN), then program SRAM
+openFPGALoader -b tangnano20k impl/pnr/CNN.fs
+
+# 5. Test on hardware and compare (python/fpga_tests/)
+python python/fpga_tests/hw_test_packed.py artifacts/golden_vectors.npz /dev/ttyUSB1 5
+python python/fpga_tests/hw_dataset_test.py data/tiles val /dev/ttyUSB1 \
+       weights/muxnet_hw.npz
+python python/fpga_tests/compare_chars_paddle_vs_fpga.py --source tiles \
+       --split val --max-per-source 0 --port /dev/ttyUSB1
+
+# 6. Live demo (python/pipeline/)
+python python/pipeline/plate_segment.py <camera stream URL>
+\end{lstlisting}
+The simulation filelists (\code{designs/CNN/*.f}) and Makefile come from the author's Verilator setup; any Verilator command that lists the files in \code{rtl/}, \code{rtl/generated/} and \code{tb/} with \code{--binary --timing} works the same way. The Tang Nano's on-board USB bridge needed a firmware update (BL616) before bursts longer than about 64 bytes worked reliably.
+
+% ================================================================ 10
+\section{Discussion}
+\textbf{Accuracy.} The mux-net and a normal float CNN were compared on the same dataset (Table~\ref{tab:float}). While a float CNN gives 95.6\,\% (97.0\,\% with the format constraint), the mux-net gives 84.3\,\% (88.4\,\%). It is a clear trade-off of the network: the data is enough for a normal network, which fits 100\,\% of its training tiles, but the mux-net reaches a much lower accuracy on it.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{llrr}
+\toprule
+Model & Input & Validation & Constrained\\
+\midrule
+Mux-net (FPGA) & 3 thermometer bits & 84.3\,\% & 88.4\,\%\\
+Float CNN & 3 thermometer bits & 95.6\,\% & 97.0\,\%\\
+Float CNN & 8-bit greyscale & 96.5\,\% & 97.6\,\%\\
+PaddleOCR & tile, upscaled & 91.8\,\% & --\\
+\bottomrule
+\end{tabular}
+\caption{Accuracy on the same 1,820 validation tiles. The float CNN (three conv layers and two dense layers, 0.89 million parameters) was trained on the same split.}
+\label{tab:float}
+\end{table}
+
+\textbf{Preprocessing.} On raw crops the accuracy drops even lower, to 53.7\,\% (Section~\ref{sec:robust}), so the preprocessing is needed to get a much better accuracy.
+
+\textbf{Latency.} The UART dominates the latency: a packed transfer takes about 1\,ms, while the computation takes only 2.6\,\textmu s after the last byte has arrived.
+
+\textbf{Against PaddleOCR.} PaddleOCR gives a much better accuracy: 91.8\,\% on the same tiles, and 96.0\,\% on raw crops. While 7.5 points of accuracy may not be given up, the latency shows a huge improvement for the recognition part: about 96 times faster on the FPGA (0.96\,ms against 93\,ms per character), and 9.6 times faster including the host's USB round trip. A better mux-net, with a larger input image or deeper layers, and a much faster link such as SPI could improve this area massively, but currently PaddleOCR cannot be completely replaced by this.
+
+\section{Limitations and future work}
+\begin{itemize}
+  \item \textbf{No separate test set.} The data has only train and validation splits, and the validation set was also used to pick the best of 11 training runs, so the accuracy figures may be slightly optimistic. A held-out test split, or new Sri Lankan plates, would give an unbiased number.
+  \item \textbf{Sri Lankan plates.} The model has not seen Sri Lankan plates; fine-tuning on locally labelled tiles is the next step for real use.
+  \item \textbf{Larger input and a deeper network.} A larger input tile, such as 32$\times$48 (the same 2:3 shape with four times the pixels), would keep the fine detail that separates look-alike characters such as D/0 and 8/B. A deeper network may also give more features, but a third conv layer tested here lowered accuracy (83.9\,\% against 85.4\,\%), so extra layers likely need skip connections.
+  \item \textbf{The link, not the logic, limits speed.} Next steps: the Raspberry~Pi's GPIO UART (avoids the USB bridge), SPI at 10--25\,MHz, and moving segmentation and resizing onto the FPGA. With pixels at clock rate the core could classify about 70,000 characters per second.
+  \item \textbf{Timing margin.} A register after the popcount in \code{classify} would raise Fmax well above 50\,MHz if the clock is increased for a faster link.
+\end{itemize}
+
+\section{Conclusion}
+This project built a multiplexer-based CNN that runs on a low-cost Tang Nano~20K FPGA in place of PaddleOCR's character recognition. The hardware gives exactly the same results as the software model on all 1,820 validation tiles, classifies a character 2.6\,\textmu s after its last pixel, and uses 30\,\% of the FPGA's LUTs with no multipliers or memory. Its accuracy (84.3\,\%, or 88.4\,\% with the plate format) is below PaddleOCR's 91.8\,\%, so it cannot replace it yet, but it shows that a trainable network can run on a cheap FPGA about 96 times faster than on a CPU, and that the link, not the network, now limits the speed.
+
+% ================================================================ appendix
+\appendix
+\section{Code excerpts}
+
+\subsection*{Generated layer (excerpt of \code{conv1.sv})}
+Every neuron becomes one call of the same two-input LUT function; the 4-bit constant is the trained truth table written $d_3d_2d_1d_0$.
+\begin{lstlisting}
+function automatic logic lut2(input logic [3:0] t, input logic a, input logic b);
+    lut2 = t[{a, b}];
+endfunction
+logic [95:0] connect;
+assign connect[0] = lut2(4'b1000, x[4],  x[10]);
+assign connect[1] = lut2(4'b1100, x[26], x[11]);
+assign connect[2] = lut2(4'b1100, x[1],  x[6]);
+...
+\end{lstlisting}
+
+\subsection*{Window packing (\code{frontend.sv})}
+Window taps are packed per channel so that bit $c\cdot9+k_y\cdot3+k_x$ matches the training order.
+\begin{lstlisting}
+for (genvar c = 0; c < 3; c++) begin : gen_pack1
+    assign c1_in[c*9 +: 9] = {w1_22[c], w1_21[c], w1_20[c],
+                              w1_12[c], w1_11[c], w1_10[c],
+                              w1_02[c], w1_01[c], w1_00[c]};
+end
+\end{lstlisting}
+
+\subsection*{Classification scan (\code{classify.sv})}
+\begin{lstlisting}
+assign bits = data_reg[counter*CLASS_WIDTH +: CLASS_WIDTH];  // votes of one class
+SCAN: begin
+    counts[counter] <= count;                 // popcount of bits
+    if (count > best) begin                   // strict: lowest index wins ties
+        second <= best;  best <= count;  data_out <= counter;
+    end else if (count > second)
+        second <= count;
+    if (counter == LAST) current_state <= DONE;
+    else                 counter <= counter + 1;
+end
+\end{lstlisting}
+
+\subsection*{Host client (Python)}
+\begin{lstlisting}
+def pack_2bit(tile):                       # tile: 24x16 uint8
+    q = (tile.reshape(-1) >> 6).reshape(96, 4)
+    return (q[:,0] | q[:,1] << 2 | q[:,2] << 4 | q[:,3] << 6).astype(np.uint8).tobytes()
+
+ser.write(bytes([0xAB]) + pack_2bit(tile))
+r = ser.read(48)                           # 0x55, class, best, second, 36 counts, timers
+cls, best, second = r[1], r[2], r[3]
+t_compute, t_total = struct.unpack("<II", r[40:48])
+\end{lstlisting}
+
+\section{Pin assignment}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{llll}
+\toprule
+Signal & Pin & Standard & Note\\
+\midrule
+\code{clk} & 4 & LVCMOS33 & 27\,MHz crystal\\
+\code{uart\_rx} & 70 & LVCMOS33 & pull-up; from the on-board USB bridge\\
+\code{uart\_tx} & 69 & LVCMOS33 & to the on-board USB bridge\\
+\code{led[0..5]} & 15--20 & LVCMOS33 & active low; shows the predicted class in binary\\
+\bottomrule
+\end{tabular}
+\caption{Constraints file (\code{.cst}); the clock is constrained to 27\,MHz (period 37.037\,ns).}
+\end{table}
+
+% ================================================================ refs
+\section*{References}
+\addcontentsline{toc}{section}{References}
+\begin{enumerate}[label={[\arabic*]},leftmargin=*]
+  \item\label{ref:difflogic} F.~Petersen, C.~Borgelt, H.~Kuehne, O.~Deussen, ``Deep Differentiable Logic Gate Networks,'' \emph{NeurIPS}, 2022.
+  \item\label{ref:convdlgn} F.~Petersen, H.~Kuehne, C.~Borgelt, J.~Welzel, S.~Ermon, ``Convolutional Differentiable Logic Gate Networks,'' \emph{NeurIPS}, 2024, arXiv:2411.04732.
+  \item\label{ref:light} L.~R\"uttgers, T.~Aczel, A.~Plesner, R.~Wattenhofer, ``Light Differentiable Logic Gate Networks,'' \emph{ICLR}, 2026, arXiv:2510.03250.
+  \item\label{ref:paddle} Y.~Du \emph{et al.}, ``PP-OCR: A Practical Ultra Lightweight OCR System,'' arXiv:2009.09941, 2020; PaddleOCR, \url{https://github.com/PaddlePaddle/PaddleOCR}.
+  \item Ultralytics YOLO, \url{https://github.com/ultralytics/ultralytics}.
+  \item Sipeed, Tang Nano 20K documentation, \url{https://wiki.sipeed.com/hardware/en/tang/tang-nano-20k/nano-20k.html}.
+  \item Gowin Semiconductor, GW2AR series FPGA products data sheet.
+  \item W.~Snyder \emph{et al.}, Verilator, \url{https://www.veripool.org/verilator/}.
+  \item openFPGALoader, \url{https://github.com/trabucayre/openFPGALoader}.
+  \item\label{ds:german} ``German license plate characters,'' Kaggle dataset by \code{mogensmeissner}, \url{https://www.kaggle.com/datasets/mogensmeissner/german-license-plate-characters}.
+  \item\label{ds:indo} ``Indonesian license plate dataset,'' Kaggle dataset by \code{juanthomaswijaya}, \url{https://www.kaggle.com/datasets/juanthomaswijaya/indonesian-license-plate-dataset}.
+  \item\label{ds:lpchars} ``License plate characters detection OCR,'' Kaggle dataset by \code{francescopettini}, \url{https://www.kaggle.com/datasets/francescopettini/license-plate-characters-detection-ocr}.
+\end{enumerate}
+
+\end{document}

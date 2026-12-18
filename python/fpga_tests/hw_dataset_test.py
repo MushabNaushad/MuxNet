@@ -25,14 +25,19 @@ REF   = sys.argv[4] if len(sys.argv) > 4 else None
 CLASSES = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 # ---------------- dataset (same rows as CharDataset) ----------------
-rows = []
-for csv_path in sorted(Path(ROOT).glob("*/labels.csv")):
+rows, splits_seen = [], {}
+csv_files = sorted(Path(ROOT).glob("*/labels.csv"))
+for csv_path in csv_files:
     with open(csv_path, newline="") as f:
         for r in csv.DictReader(f):
+            splits_seen[r["split"]] = splits_seen.get(r["split"], 0) + 1
             if r["split"] == SPLIT:
                 r["file"] = str(csv_path.parent / r["file"])
                 rows.append(r)
+print(f"found {len(csv_files)} labels.csv under '{ROOT}', splits: {splits_seen}")
 print(f"{len(rows)} tiles in split '{SPLIT}'")
+if not rows:
+    sys.exit("no tiles to run: check the folder and the split name above")
 
 
 # ---------------- optional NumPy reference (Path B) ----------------
@@ -45,9 +50,10 @@ def np_conv(x, idx, luts):              # x (C,H,W) -> (K,H,W), window order c*9
     win = np.stack([p[c, ky:ky + H, kx:kx + W] for c in range(C) for ky in range(3) for kx in range(3)], -1)
     out = []
     for k in range(len(idx)):
-        s1 = [lut(np.broadcast_to(luts[k, j], win.shape[:2] + (4,)), win[..., idx[k, 2*j]], win[..., idx[k, 2*j+1]]) for j in range(4)]
-        s2 = [lut(np.broadcast_to(luts[k, 4+m], win.shape[:2] + (4,)), s1[2*m], s1[2*m+1]) for m in range(2)]
-        out.append(lut(np.broadcast_to(luts[k, 6], win.shape[:2] + (4,)), s2[0], s2[1]))
+        s1 = [lut(np.broadcast_to(luts[k, j], win.shape[:2] + (4,)), win[..., idx[k, 2*j]], win[..., idx[k, 2*j+1]]) for j in range(8)]
+        s2 = [lut(np.broadcast_to(luts[k, 8+m], win.shape[:2] + (4,)), s1[2*m], s1[2*m+1]) for m in range(4)]
+        s3 = [lut(np.broadcast_to(luts[k, 12+m], win.shape[:2] + (4,)), s2[2*m], s2[2*m+1]) for m in range(2)]
+        out.append(lut(np.broadcast_to(luts[k, 14], win.shape[:2] + (4,)), s3[0], s3[1]))
     return np.stack(out).astype(np.uint8)
 
 def np_pool(x):                         # 2x2 OR
@@ -63,7 +69,7 @@ def np_forward(u8, hw):
     x = np_pool(np_conv(x, hw["conv1_indices"], hw["conv1_luts"]))
     x = np_pool(np_conv(x, hw["conv2_indices"], hw["conv2_luts"]))
     x = x.reshape(-1)
-    for n in ("fc1", "fc2", "fc3"):
+    for n in ("fc1", "fc2", "fc3", "fc4"):
         x = np_dense(x, hw[f"{n}_indices"], hw[f"{n}_luts"])
     return x.reshape(36, 50).sum(1)
 
