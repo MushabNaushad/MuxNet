@@ -1,98 +1,134 @@
 # MuxNet: a multiplier-less plate-character CNN on a Tang Nano 20K
 
-A licence-plate character classifier built only from 4:1 multiplexers, running on a low-cost Gowin FPGA. It is bit-exact with its software model, uses no multipliers and no block RAM, and classifies a character 2.56 µs after its last pixel arrives.
+A licence-plate character classifier built only from 4:1 multiplexers, running on a low-cost Gowin FPGA. It uses no multipliers and no block RAM, gives exactly the same results as its software model, and classifies a character 2.56 µs after its last pixel arrives.
 
-| | Accuracy (1,820 val tiles) | Time per character |
+It replaces the PaddleOCR character-recognition step of a Raspberry Pi gate system (YOLO plate detection → segmentation → character recognition → whitelist).
+
+The full technical report is in [`docs/`](docs/).
+
+## Key results
+
+All numbers are on the same 1,820 validation tiles.
+
+| | Accuracy | Time per character |
 |---|---|---|
-| PaddleOCR (Ryzen 7 5800X, CPU) | 91.8 % | 92.9 ms |
-| **MuxNet on FPGA** (raw / format-constrained) | 84.3 % / 88.4 % | **9.65 ms** host round trip, **0.96 ms** on-chip |
-| **Hybrid** (FPGA if confident, else PaddleOCR) | **93.4 %** | 39 ms |
+| PaddleOCR 3.7.0 (Ryzen 7 5800X, CPU) | 91.8 % | 92.9 ms |
+| **MuxNet on the FPGA** | **86.8 %** raw, **90.9 %** with the plate format | **6.74 ms** host round trip, **0.96 ms** on-chip, **2.56 µs** compute |
+| Hybrid (FPGA if its vote margin is ≥ 6, otherwise PaddleOCR) | 92.8 % raw, 93.5 % with the plate format | about 30 ms |
+| Float CNN on the same data (reference) | 95.6 % (97.0 % with the plate format) | – |
 
-FPGA: 30 % of LUTs, 25 % of registers, 0 DSP, 0 BRAM, 32 MHz Fmax (27 MHz clock).
+- **Bit-exact:** 1,820 / 1,820 tiles give the same 36 scores on the board as in the NumPy model.
+- **FPGA use:** 33 % logic, 25 % registers, 0 DSP, 0 block RAM; Fmax 33.1 MHz with a 27 MHz clock; 127 mW (Gowin estimate).
+- **Confidence:** a vote margin of 11 or more is 99.5 % correct.
 
 ## How it works
 
-This project replaces the licence-plate character recognition model running on a CPU (PaddleOCR) with a multiplier-less CNN deployed on a low-cost FPGA. The CNN is a multiplexer-based network: every neuron takes 2 bits as selection inputs and selects one of 4 learned fixed values. This 4:1 mux is chosen because of the structure of the FPGA's LUTs, so each neuron is exactly one LUT and no extra storage is needed for the weights.
-
-Training uses a soft version of the multiplexer, where the data bits are taken as weights and the output is a weighted combination of the selection lines and the data bits. This gives a floating-point value and allows gradient descent. After training, each value is rounded to a bit and the network is generated as SystemVerilog. The last layer has 1,800 binary outputs, 50 votes per class; the votes are summed and the class with the highest count is the prediction.
-
-On the board, the host sends each 16×24 greyscale character over UART. The convolutions stream over the pixels as they arrive, the dense layers settle in one clock, and a 36-cycle scan picks the class. The reply carries the class, all 36 vote counts and the FPGA's own timing counters. The best-minus-second vote margin works as a confidence score: at a margin of 11 or more the FPGA is 99.7 % correct.
-
-```
-camera ─▶ YOLO plate box ─▶ segmentation ─▶ 16×24 tiles ─UART 1 Mbaud─▶ Tang Nano 20K ─▶ 36 scores ─▶ format check / whitelist
-                         (host: PC or Raspberry Pi)                        (mux-net)
-```
-
-Full technical documentation: [`docs/muxnet_doc.pdf`](docs/muxnet_doc.pdf).
+- **Neuron = 4:1 mux.** Each neuron takes 2 bits as selection inputs and picks one of 4 learned values, so it fits in one FPGA LUT and needs no weight memory.
+- **Training.** A soft multiplexer (the expected value of the mux under sigmoid weights) allows gradient descent. After training, the values are rounded to bits and written out as SystemVerilog.
+- **Input.** The 16×24 greyscale tile is thresholded at 64, 128 and 192 (3 binary channels). Only the top 2 bits of each pixel matter, so four pixels fit in one UART byte.
+- **Network.**
+  - Two convolution layers: 16 and 32 kernels, each a 15-mux tree over 16 window bits from 2 channels, with 2×2 OR pooling.
+  - Four dense layers: 3,000, 3,000, 3,000 and 1,800 neurons.
+  - Output: 1,800 binary votes, 50 per class for 36 classes. The class with the most votes wins.
+- **Hardware.**
+  - The convolution, pooling and window stages stream one pixel at a time as the data arrives.
+  - The dense layers settle in one clock.
+  - A 36-cycle scan finds the best and second-best class.
+- **Pipeline:** camera → YOLO plate box → segmentation → 16×24 tiles → UART at 1 Mbaud → Tang Nano 20K → 36 scores → format check → whitelist.
 
 ## Repository layout
 
-```
-Model/      dataset loader, training, evaluation, export to muxnet_hw.npz, NumPy reference, golden vectors
-rtl/        SystemVerilog: uart, framer + packer (CNN.sv), front end, back end, generated conv/fc banks
-tb/         Verilator testbenches: UART, stage-by-stage model check, full chip over UART
-py/         RTL generator, hex export, generated-file checker
-host/       FPGA client, hardware tests, PaddleOCR comparison, phone camera + plate pipeline
-docs/       technical documentation (PDF + LaTeX)
-```
+| Folder | Contents |
+|---|---|
+| `data/raw/`, `data/tiles/` | Downloaded datasets; 18,995 prepared tiles with a `labels.csv` per source |
+| `python/data_prep/` | Cropping, polarity check and tile preparation (`prep.py`) |
+| `python/training/` | Training and evaluation (`dataloader.py`), export and NumPy reference (`hardware_step.py`), float CNN (`float_cnn.py`) |
+| `weights/` | `muxnet_hw_v2.npz` (current model), `muxnet_hw_v1.npz` (first model) |
+| `artifacts/` | Checkpoints and golden vectors |
+| `python/codegen/` | RTL generator (`verilog_writer.py`), hex export, generated-file checker |
+| `rtl/v2/`, `rtl/v2/generated/` | Hand-written SystemVerilog; generated conv and dense layers (`rtl/v1/` for the first model) |
+| `tb/`, `sim/hex v2/` | Verilator testbenches and golden-vector hex files |
+| `gowin/` | Gowin project (`CNN.gprj`); `src/` holds the RTL copy and the `.cst` / `.sdc` constraints |
+| `python/fpga_tests/` | Hardware tests and the PaddleOCR comparison |
+| `python/pipeline/` | YOLO and segmentation pipeline with the FPGA client |
+| `results/benchmarks/` | Measured results (per-tile CSVs and reports) |
+| `docs/` | Technical report |
 
 ## Requirements
 
-- **Board:** Sipeed Tang Nano 20K (GW2AR-LV18QN88C8/I7). Update the on-board BL616 debugger firmware first: older firmware drops UART bursts longer than about 64 bytes.
-- **FPGA tools:** Gowin EDA (tested V1.9.12.03), [openFPGALoader](https://github.com/trabucayre/openFPGALoader).
-- **Simulation:** Verilator 5.x.
-- **Python 3.10+:** `numpy`, `opencv-python`, `pyserial`, `torch` (training), `ultralytics` (plate detection), `paddleocr` (comparison only).
+**Hardware**
+- Sipeed Tang Nano 20K (GW2AR-LV18QN88C8/I7) and a USB-C data cable.
+- Update the on-board BL616 debugger firmware first: older firmware drops UART bursts longer than about 64 bytes.
+- A Linux PC or Raspberry Pi as the host.
 
-## Quick start (board already programmed)
+**Software (versions used)**
+
+| Tool | Version |
+|---|---|
+| Python | 3.12.3 |
+| PyTorch | 2.15.0 |
+| NumPy | 2.3.5 |
+| OpenCV | 5.1.0 |
+| pyserial | 3.5 |
+| PaddleOCR | 3.7.0 (PaddlePaddle 3.3.1), comparison only |
+| Ultralytics YOLO | 8.4.240, live demo only |
+| Verilator | 5.046 |
+| Gowin EDA | V1.9.12.03 (Linux) |
+| openFPGALoader | 0.12.0 |
+
+## Quick start (bitstream already built)
 
 ```bash
-# program the bitstream into SRAM
-openFPGALoader -b tangnano20k impl/pnr/CNN.fs
+openFPGALoader -b tangnano20k gowin/impl/pnr/CNN.fs
 
-# check the board against the golden vectors (raw and 2-bit packed frames)
-python hw_test_packed.py golden_vectors.npz /dev/ttyUSB1 5
+# golden vectors on the board: expect 100/100 in raw and packed mode
+python3 python/fpga_tests/hw_test_packed.py \
+        "artifacts/golden vectors/golden_vectors.npz" /dev/ttyUSB1 5
 
-# accuracy on every validation tile, plus a bit-exact check against NumPy
-python hw_dataset_test.py Model/Tiles val /dev/ttyUSB1 muxnet_hw.npz
+# full validation set: expect 1,820/1,820 identical, 86.81 % raw, 90.88 % constrained
+python3 python/fpga_tests/hw_dataset_test.py data/tiles val /dev/ttyUSB1 \
+        weights/muxnet_hw_v2.npz
 
-# live demo from a phone camera (IP Webcam app)
-python plate_segment.py http://<user>:<pass>@<phone-ip>:8080/video --port /dev/ttyUSB1
+# live demo
+python3 python/pipeline/plate_segment.py <camera stream URL>
 ```
 
 ## Full flow
 
-```bash
-# 1. train and export (Model/)
-python <train script>             # -> checkpoint
-python <export script>            # -> muxnet_hw.npz, golden_vectors.npz
+| Step | Command | Expected |
+|---|---|---|
+| 1. Tiles | `python/data_prep/prep.py` on the three Kaggle datasets in `data/raw/` | 18,995 tiles: 17,175 train, 1,820 validation |
+| 2. Train | `python3 python/training/dataloader.py` | about 90.5 % train, 86.8 % validation after 200 epochs |
+| 2. Export | `python3 python/training/hardware_step.py` → `weights/muxnet_hw_v2.npz`, golden vectors | NumPy matches PyTorch on 1,820/1,820 tiles |
+| 3. Generate | `python3 python/codegen/verilog_writer.py`, `export_hex.py`, `check_conv_sv.py` | every generated line passes |
+| 4. Simulate | `make sim DESIGN=cnn` (layer by layer), `make sim DESIGN=CNN` (full chip over UART) | every layer matches; 43 PASS, 0 FAIL; `t_compute` = 69 cycles |
+| 5. Build | copy `rtl/v2/` and `rtl/v2/generated/` into `gowin/src/`, build `gowin/CNN.gprj` (top `CNN`) | about 33 % logic, Fmax about 33 MHz, no negative slack |
+| 6. Board | `hw_test_packed.py`, `hw_dataset_test.py`, `compare_chars_paddle_vs_fpga.py` | 100/100; 1,820/1,820 identical; PaddleOCR 91.8 % |
 
-# 2. generate RTL and test vectors
-python py/cnn_gen.py              # -> rtl/CNN/rtl/conv1.sv … fc3.sv
-python py/export_hex.py golden_vectors.npz rtl/CNN/hex/
-python py/check_conv_sv.py conv1 rtl/CNN/rtl/conv1.sv golden_vectors.npz   # also conv2, fc1..fc3
-
-# 3. simulate
-make sim DESIGN=cnn               # front + back end vs golden vectors, 11 internal checks
-make sim DESIGN=CNN               # full chip over real UART bits
-
-# 4. synthesise in Gowin EDA (top module CNN, SystemVerilog 2017), then program
-openFPGALoader -b tangnano20k impl/pnr/CNN.fs
-
-# 5. compare with PaddleOCR
-python compare_chars_paddle_vs_fpga.py --source tiles --split val --max-per-source 0 --port /dev/ttyUSB1
-```
+A retrained model will land close to, not exactly on, these accuracies. From the export step on, every check must match exactly for whichever model was exported.
 
 ## UART protocol (1 Mbaud, 8N1)
 
 | Direction | Bytes | Content |
 |---|---|---|
-| host → FPGA, raw | 1 + 384 | `0xAA`, then pixels row by row |
-| host → FPGA, packed | 1 + 96 | `0xAB`, then 4 pixels per byte: `p0 \| p1<<2 \| p2<<4 \| p3<<6`, `p = pixel >> 6` |
+| Host → FPGA, raw | 1 + 384 | `0xAA`, then pixels row by row |
+| Host → FPGA, packed | 1 + 96 | `0xAB`, then `p0 \| p1<<2 \| p2<<4 \| p3<<6` with `p = pixel >> 6` |
 | FPGA → host | 48 | `0x55`, class, best, second, 36 counts, `t_compute` (u32 LE), `t_total` (u32 LE) |
 
-Packing is lossless: the thermometer thresholds (64, 128, 192) only look at the top two bits of a pixel. A frame with a gap longer than 100 µs is discarded.
+- A frame with a gap longer than 100 µs between bytes is dropped.
+- Pins: clock on pin 4 (27 MHz), UART RX 70, TX 69, LEDs 15–20 (active low, show the predicted class).
 
-Pins: clock 27 MHz on pin 4, UART RX 70, TX 69 (through the on-board USB bridge), LEDs 15–20 (active low, show the predicted class).
+## Datasets
+
+- [German licence plate characters](https://www.kaggle.com/datasets/mogensmeissner/german-license-plate-characters) (mogensmeissner)
+- [Indonesian licence plate dataset](https://www.kaggle.com/datasets/juanthomaswijaya/indonesian-license-plate-dataset) (juanthomaswijaya)
+- [Licence plate characters detection OCR](https://www.kaggle.com/datasets/francescopettini/license-plate-characters-detection-ocr) (francescopettini)
+
+## Based on
+
+- F. Petersen et al., *Deep Differentiable Logic Gate Networks*, NeurIPS 2022.
+- F. Petersen et al., *Convolutional Differentiable Logic Gate Networks*, NeurIPS 2024.
+- L. Rüttgers et al., *Light Differentiable Logic Gate Networks*, ICLR 2026.
 
 ## Author
 
